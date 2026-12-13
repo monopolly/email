@@ -24,10 +24,15 @@ func Parse(raw []byte) (r *Email, err error) {
 
 	r = &Email{
 		ID:          en.GetHeader("Message-Id"),
+		References:  parseIDs(en.GetHeader("References")),
 		Subj:        utf.Fix(en.GetHeader("Subject")),
 		Text:        utf.Fix(en.Text, tools.PartCharset(en, "text/plain")),
 		HTML:        utf.Fix(en.HTML, tools.PartCharset(en, "text/html")),
 		Unsubscribe: tools.ParseUnsubscribeLink(en.GetHeader("List-Unsubscribe")),
+	}
+
+	if ids := parseIDs(en.GetHeader("In-Reply-To")); len(ids) > 0 {
+		r.Reply = ids[0]
 	}
 
 	if date, err := en.Date(); err == nil {
@@ -137,4 +142,32 @@ func Parse(raw []byte) (r *Email, err error) {
 	}
 
 	return
+}
+
+// parseIDs returns every <id@host> token of a In-Reply-To or References header value, in order.
+// Without any angle brackets the value is split by spaces and commas instead.
+func parseIDs(v string) (res []string) {
+	if !strings.Contains(v, "<") {
+		v = strings.ReplaceAll(v, ",", " ")
+		for _, x := range strings.Fields(v) {
+			if id := messageID(x); id != "" {
+				res = append(res, id)
+			}
+		}
+		return
+	}
+	for {
+		i := strings.IndexByte(v, '<')
+		if i < 0 {
+			return
+		}
+		j := strings.IndexByte(v[i:], '>')
+		if j < 0 {
+			return
+		}
+		if id := messageID(v[i : i+j+1]); id != "" {
+			res = append(res, id)
+		}
+		v = v[i+j+1:]
+	}
 }

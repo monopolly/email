@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jhillyerd/enmime/v2"
 
@@ -29,6 +30,8 @@ func New() (a *Constructor) {
 
 type Email struct {
 	ID          string          `json:"id,omitempty"`
+	Reply       string          `json:"reply,omitempty"`      //Message-Id of the letter this one answers (In-Reply-To)
+	References  []string        `json:"references,omitempty"` //Message-Ids of the thread, oldest first (References)
 	From        mail.Address    `json:"from,omitempty"`
 	To          mail.Address    `json:"to,omitempty"`
 	Date        *time.Time      `json:"date,omitempty"`
@@ -300,6 +303,42 @@ func (a *Constructor) Done() *Email {
 	return a.m
 }
 
+// maxReferences is the number of thread ids kept in the References header
+const maxReferences = 20
+
+// messageID returns v as a safe Message-Id in the form <id@host>, or "" when v
+// must not be written to a header: empty after trimming, containing a control
+// character, whitespace or extra angle brackets inside. Missing brackets are added.
+func messageID(v string) string {
+	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "<") && strings.HasSuffix(v, ">") {
+		v = v[1 : len(v)-1]
+	}
+	if v == "" {
+		return ""
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '<' || r == '>' {
+			return ""
+		}
+	}
+	return "<" + v + ">"
+}
+
+// referencesHeader joins the last maxReferences valid ids with one space, invalid ids are dropped
+func referencesHeader(list []string) string {
+	var ids []string
+	for _, x := range list {
+		if id := messageID(x); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > maxReferences {
+		ids = ids[len(ids)-maxReferences:]
+	}
+	return strings.Join(ids, " ")
+}
+
 func (a *Email) Render() (res bytes.Buffer) {
 
 	domain := tools.Domain(a.From.Address)
@@ -321,6 +360,14 @@ func (a *Email) Render() (res bytes.Buffer) {
 		From(a.From.Name, a.From.Address).
 		To(a.To.Name, a.To.Address).
 		Subject(a.Subj)
+
+	/* thread */
+	if id := messageID(a.Reply); id != "" {
+		b = b.Header("In-Reply-To", id)
+	}
+	if refs := referencesHeader(a.References); refs != "" {
+		b = b.Header("References", refs)
+	}
 
 	if a.Unsubscribe != nil {
 		b = b.Header("List-Unsubscribe", a.Unsubscribe.String())
